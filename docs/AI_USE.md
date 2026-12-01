@@ -14,6 +14,8 @@ Claude (Anthropic), used through Claude Code (desktop app).
 | 2026-12-01 | Checking a list of suggested references | It found that several references on the list could not be found or had wrong titles; I only kept papers that were confirmed on the publisher/proceedings pages |
 | 2026-12-01 | Helping draft the project abstract | Edited the wording and the number of citations myself |
 | 2026-12-01 | Writing the first version of the code in `deblur/`, `scripts/` and `tests/` | Reviewed the code and ran the tests (18 pass) and the demo script |
+| 2026-12-01 | Drafting the 2-page literature review (sources checked against the papers) | Reviewed and edited |
+| 2026-12-01 | Writing training, evaluation and figure scripts; choosing a colorblind-safe figure palette | Ran the tests (19 pass) and a short end-to-end run before the full experiments |
 
 ## How outputs were checked
 

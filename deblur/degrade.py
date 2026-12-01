@@ -31,6 +31,27 @@ def blur_valid(big, kernels):
     return out.reshape(b, 1, *out.shape[-2:])
 
 
+def blur_valid_fft(big, kernels):
+    """Same result as blur_valid, computed with FFTs (much faster for big kernels).
+
+    Circular convolution of an N x N image with a centered K x K kernel equals
+    the linear convolution everywhere the kernel does not wrap around, i.e. on
+    the central (N-K+1) x (N-K+1) region, which is exactly the valid output.
+    """
+    b, _, h, w = big.shape
+    ksize = max(k.shape[0] for k in kernels)
+    r = ksize // 2
+    pad = np.zeros((b, h, w), dtype=np.float32)
+    for i, k in enumerate(kernels):
+        kp = pad_to(k, ksize)
+        pad[i, :ksize, :ksize] = kp
+    # move each kernel's center to (0, 0)
+    pad = np.roll(pad, (-r, -r), axis=(1, 2))
+    kf = torch.fft.rfft2(torch.from_numpy(pad).to(big.device))
+    out = torch.fft.irfft2(torch.fft.rfft2(big[:, 0].float()) * kf, s=(h, w))
+    return out[:, None, r:h - r, r:w - r].to(big.dtype)
+
+
 def center_crop(x, size):
     h, w = x.shape[-2:]
     t, l = (h - size) // 2, (w - size) // 2
@@ -44,7 +65,7 @@ def degrade(big, kernels, patch, noise_sigma=0.0, generator=None):
     noise_sigma : std of additive Gaussian noise (images are in [0, 1]);
                   a float, or a list/tensor with one value per image.
     """
-    blurred = center_crop(blur_valid(big, kernels), patch)
+    blurred = center_crop(blur_valid_fft(big, kernels), patch)
     sharp = center_crop(big, patch)
     sig = torch.as_tensor(noise_sigma, dtype=big.dtype, device=big.device)
     if sig.ndim == 1:
@@ -72,7 +93,7 @@ def make_eval_pair(big, kernel, noise_sigma=0.0, generator=None, patch=None):
     """
     from . import config
     patch = config.PATCH if patch is None else patch
-    blurred = blur_valid(big, [kernel])
+    blurred = blur_valid_fft(big, [kernel])
     if noise_sigma > 0:
         if generator is None:
             noise = torch.randn_like(blurred)

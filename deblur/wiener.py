@@ -9,13 +9,21 @@ import numpy as np
 
 def psf_to_otf(k, shape):
     """Optical transfer function of kernel k on an image grid of `shape`."""
+    return np.fft.fft2(_wrap_centered(k, shape))
+
+
+def _wrap_centered(k, shape):
+    """Place kernel k with its center at (0, 0) on an h x w grid. Entries are
+    wrapped (added modulo the grid size), so this also works when the kernel is
+    larger than the grid: the DFT then equals the kernel's exact frequency
+    response sampled at the grid frequencies."""
     h, w = shape
-    pad = np.zeros((h, w), dtype=np.float64)
     kh, kw = k.shape
-    pad[:kh, :kw] = k
-    # move kernel center to (0, 0) so the OTF has no phase shift
-    pad = np.roll(pad, (-(kh // 2), -(kw // 2)), axis=(0, 1))
-    return np.fft.fft2(pad)
+    yy = (np.arange(kh) - kh // 2) % h
+    xx = (np.arange(kw) - kw // 2) % w
+    pad = np.zeros((h, w), dtype=np.float64)
+    np.add.at(pad, (yy[:, None], xx[None, :]), k)
+    return pad
 
 
 def wiener_deconv(blurred, k, nsr=1e-3):
@@ -36,13 +44,18 @@ def wiener_deconv(blurred, k, nsr=1e-3):
     blurred = np.asarray(blurred, dtype=np.float64)
     p = k.shape[0]
     x = np.pad(blurred, p, mode="reflect")
-    H = psf_to_otf(k, x.shape)
-    x_circ = np.real(np.fft.ifft2(np.fft.fft2(x) * H))
-    w = _taper_window(x.shape, p)
+    s = x.shape
+    H = _psf_to_rotf(k, s)  # real-input FFTs: same result as fft2, about 2x faster
+    x_circ = np.fft.irfft2(np.fft.rfft2(x) * H, s=s)
+    w = _taper_window(s, p)
     x = w * x + (1 - w) * x_circ
     G = np.conj(H) / (np.abs(H) ** 2 + nsr)
-    out = np.real(np.fft.ifft2(np.fft.fft2(x) * G))
+    out = np.fft.irfft2(np.fft.rfft2(x) * G, s=s)
     return out[p:-p, p:-p].astype(np.float32)
+
+
+def _psf_to_rotf(k, shape):
+    return np.fft.rfft2(_wrap_centered(k, shape))
 
 
 def _taper_window(shape, p):

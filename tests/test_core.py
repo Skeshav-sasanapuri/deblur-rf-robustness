@@ -10,7 +10,7 @@ import torch.nn.functional as F
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from deblur import config  # noqa: E402
 from deblur.data import param_for_extent  # noqa: E402
-from deblur.degrade import blur_valid, center_crop, degrade, make_eval_pair  # noqa: E402
+from deblur.degrade import blur_valid, blur_valid_fft, center_crop, degrade, make_eval_pair  # noqa: E402
 from deblur.metrics import band_metrics, psnr, ssim  # noqa: E402
 from deblur.models import CONFIGS, build_model  # noqa: E402
 from deblur.psf import delta_psf, make_psf, motion_psf, psf_extent  # noqa: E402
@@ -61,6 +61,15 @@ def test_blur_matches_true_convolution():
     assert torch.allclose(out[0, 0, 6:11, 6:11], torch.from_numpy(k))
 
 
+def test_fft_blur_equals_direct_blur():
+    big = torch.rand(3, 1, 120, 120, dtype=torch.float64)
+    ks = [make_psf("gaussian", 3.0), make_psf("motion", 25, 33), make_psf("disk", 6)]
+    a = blur_valid(big, ks)
+    b = blur_valid_fft(big, ks)
+    assert a.shape == b.shape
+    assert torch.max(torch.abs(a - b)) < 1e-5
+
+
 def test_degrade_shapes_and_largest_test_kernel_fits():
     big = torch.rand(3, 1, config.CROP, config.CROP)
     ks = [make_psf("gaussian", 1.0), make_psf("motion", 30, 45), make_psf("disk", 5)]
@@ -79,7 +88,7 @@ def test_eval_pair_alignment():
     k = np.zeros((31, 31), np.float32)
     k[15, 15] = 1
     b, s = make_eval_pair(big, k)
-    assert torch.allclose(center_crop(b, config.PATCH), s)
+    assert torch.allclose(center_crop(b, config.PATCH), s, atol=1e-5)  # FFT float32 rounding
 
 
 @pytest.mark.parametrize("shape,extent,min_gain", [
@@ -111,6 +120,22 @@ def test_metrics_basic():
     assert bm["band_rel_error"] == 0 and abs(bm["band_energy_ratio"] - 1) < 1e-12
     bz = band_metrics(np.full_like(a, a.mean()), a, k)  # predicting nothing there
     assert abs(bz["band_rel_error"] - 1) < 1e-9 and bz["band_energy_ratio"] < 1e-9
+
+
+def test_otf_wraps_large_kernels():
+    """OTF of a kernel larger than the grid = exact frequency response at grid frequencies."""
+    from deblur.wiener import psf_to_otf
+    k = make_psf("gaussian", 12.0)  # 73 x 73
+    n = 32
+    H = psf_to_otf(k, (n, n))
+    r = k.shape[0] // 2
+    f = np.fft.fftfreq(n)
+    idx = np.arange(-r, r + 1)
+    exact = np.exp(-2j * np.pi * np.outer(f, idx)) @ k @ np.exp(-2j * np.pi * np.outer(idx, f))
+    assert np.allclose(H, exact, atol=1e-10)
+    # and a large-kernel band metric runs
+    a = np.random.default_rng(0).random((128, 128))
+    assert not np.isnan(band_metrics(a * 0.9, a, make_psf("gaussian", 23.0))["band_rel_error"])
 
 
 @pytest.mark.parametrize("name", list(CONFIGS))

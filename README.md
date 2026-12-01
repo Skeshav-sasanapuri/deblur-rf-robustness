@@ -55,13 +55,16 @@ deblur/
   config.py           shared settings
 scripts/
   download_div2k.py   download + unzip DIV2K into data/DIV2K
+  prepare_data.py     convert DIV2K to grayscale .npy (fast loading)
+  train.py            train one model (checkpoints/<model>/)
+  evaluate.py         full stress-test suite incl. Wiener and MC dropout (results/)
+  make_figures.py     all report figures (figures/) and summary tables
+  run_all.py          train all models -> evaluate -> figures
   demo_degradations.py  sanity figure: PSFs, blurred images, Wiener results
   model_summary.py    params, RF and ERF of each model
-tests/test_core.py    correctness checks (blur, alignment, PSF extent, RF, metrics)
+tests/test_core.py    correctness checks (blur, FFT blur, alignment, PSF extent, RF, metrics)
 docs/AI_USE.md        AI-use disclosure
 ```
-
-Still to add: `train.py`, `evaluate.py` (stress-test suite + MC dropout), and figure scripts.
 
 ## Setup
 
@@ -74,8 +77,9 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Tested so far with Python 3.12, PyTorch 2.14 (CPU) and NumPy 2.5.
-Training is planned on an RTX 3050 Ti laptop GPU (4 GB).
+Used for the results: Python 3.12, PyTorch 2.14.1 + CUDA 13.0
+(`pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cu130`),
+NVIDIA RTX 3050 Ti laptop GPU (4 GB), Windows 11.
 
 ## Data
 
@@ -90,6 +94,17 @@ included in this repository; check the dataset's terms of use on its website.
 The stress-test set is not stored as images either. It is defined by code and
 seeds (`deblur/stress.py`, `deblur/data.py: fixed_crops`), so anyone with DIV2K
 can regenerate it exactly.
+
+## Reproduce the results
+
+```bash
+python scripts/download_div2k.py
+python scripts/prepare_data.py
+python scripts/run_all.py          # trains 4 models (20k iterations each), evaluates, makes figures
+```
+
+On an RTX 3050 Ti laptop GPU (4 GB) training takes about 0.1-0.4 s per
+iteration (batch 16, mixed precision), so roughly 6 hours for all four models.
 
 ## Quick checks
 

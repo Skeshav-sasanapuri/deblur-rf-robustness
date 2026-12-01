@@ -1,7 +1,8 @@
 # data and results (not shared; regenerate with the scripts)
 data/
 outputs/
-checkpoints/
+results/examples/
+# model weights are not committed; checkpoints/<model>/summary.json and history.csv are
 *.pt
 *.pth
 *.zip

@@ -10,7 +10,7 @@ from torch.utils.data import Dataset
 from . import config
 from .psf import make_psf, psf_extent
 
-IMG_EXT = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+IMG_EXT = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".npy"}
 
 
 def list_images(folder):
@@ -22,8 +22,33 @@ def list_images(folder):
 
 @lru_cache(maxsize=None)
 def load_gray_u8(path):
-    """Grayscale uint8 image (cached; DIV2K train fits in ~0.6 GB this way)."""
+    """Grayscale uint8 image. .npy files (made by scripts/prepare_data.py) are
+    memory-mapped, which is much faster than decoding a 2K PNG for every crop."""
+    path = Path(path)
+    if path.suffix == ".npy":
+        return np.load(path, mmap_mode="r")
     return np.asarray(Image.open(path).convert("L"), dtype=np.uint8)
+
+
+def gray_to_npy(src_folder, dst_folder):
+    """Convert every image in src_folder to a grayscale uint8 .npy file."""
+    dst = Path(dst_folder)
+    dst.mkdir(parents=True, exist_ok=True)
+    for f in list_images(src_folder):
+        out = dst / (f.stem + ".npy")
+        if not out.exists():
+            np.save(out, np.asarray(Image.open(f).convert("L"), dtype=np.uint8))
+    return sorted(dst.glob("*.npy"))
+
+
+def split_files(root="data/DIV2K_gray"):
+    """train / val / test file lists (see config.N_TRAIN_IMAGES)."""
+    root = Path(root)
+    tr = sorted((root / "train").glob("*.npy"))
+    te = sorted((root / "valid").glob("*.npy"))
+    if not tr or not te:
+        raise FileNotFoundError(f"run scripts/prepare_data.py first (looked in {root})")
+    return tr[:config.N_TRAIN_IMAGES], tr[config.N_TRAIN_IMAGES:], te
 
 
 def to_float(img_u8):
@@ -61,9 +86,9 @@ class KernelSampler:
         self._cache = {}
 
     def _param(self, shape, extent):
-        # inverted at angle 0 for speed; for motion the real extent can differ
-        # by ~1 px with angle, so sample() reports the measured extent
-        key = (shape, round(extent, 1))
+        # inverted at angle 0 and on a 0.5 px grid for speed; the real extent
+        # can differ slightly, so sample() reports the measured extent
+        key = (shape, round(extent * 2) / 2)
         if key not in self._cache:
             self._cache[key] = param_for_extent(shape, key[1])
         return self._cache[key]
