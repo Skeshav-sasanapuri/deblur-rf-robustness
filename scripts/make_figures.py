@@ -372,6 +372,96 @@ def tables(rows, erf):
         print(r)
 
 
+def _rank(a):
+    r = np.empty(len(a))
+    r[np.argsort(a, kind="stable")] = np.arange(len(a))
+    return r
+
+
+def spearman(a, b):
+    a, b = np.asarray(a), np.asarray(b)
+    ok = ~(np.isnan(a) | np.isnan(b))
+    return float(np.corrcoef(_rank(a[ok]), _rank(b[ok]))[0, 1])
+
+
+def gain_curve(rows, m, shape):
+    xs, ym, _ = agg(rows, m, "sweep", shape)
+    _, yb, _ = agg(rows, "blurred", "sweep", shape)
+    return xs, ym - yb
+
+
+def hypotheses(rows, erf):
+    """Check H1-H3 and the tolerance criteria exactly as written in the report
+    (criteria fixed before the final run). Writes results/hypotheses.json."""
+    ms = methods_present(rows)
+    out = {"H1": {}, "H2": {}, "H3": {}, "tolerance": {}}
+    # H1: knee = first extent after the peak where gain < 0.5 * peak gain
+    for m in [m for m in ["rf21", "rf41", "rf81"] if m in ms]:
+        for shape in ["gaussian", "motion"]:
+            xs, g = gain_curve(rows, m, shape)
+            p = int(np.argmax(g))
+            after = [i for i in range(p + 1, len(xs)) if g[i] < 0.5 * g[p]]
+            knee = float(xs[after[0]]) if after else None
+            ratio = knee / erf[m] if (knee is not None and m in erf) else None
+            out["H1"][f"{m}_{shape}"] = {"peak_gain_db": round(float(g[p]), 2), "peak_extent": float(xs[p]),
+                                         "knee_extent": knee, "erf": round(erf.get(m, np.nan), 1),
+                                         "knee_over_erf": None if ratio is None else round(ratio, 2),
+                                         "supported": ratio is not None and 0.5 <= ratio <= 2}
+    # H2: largest extent with >= 1 dB gain, dilated vs plain model with same params
+    for shape in ["gaussian", "motion"]:
+        res = {}
+        for m in [m for m in ["rf21", "dil65"] if m in ms]:
+            xs, g = gain_curve(rows, m, shape)
+            ok = xs[g >= 1.0]
+            res[m] = float(ok.max()) if len(ok) else 0.0
+        if len(res) == 2:
+            res["supported"] = res["dil65"] > res["rf21"]
+        out["H2"][shape] = res
+    # H3: image-level Spearman(uncertainty, MSE) and selective prediction at 80 % coverage
+    for m in ms:
+        rr = [r for r in rows if r["method"] == m and not np.isnan(r["unc_mean"])]
+        if not rr:
+            continue
+        mse = np.array([10 ** (-r["mc_psnr"] / 10) for r in rr])
+        unc = np.array([r["unc_mean"] for r in rr])
+        n80 = int(round(0.8 * len(mse)))
+        keep = np.argsort(unc)[:n80]
+        oracle = np.sort(mse)[:n80]
+        p_all = 10 * np.log10(1 / mse.mean())
+        p80 = 10 * np.log10(1 / mse[keep].mean())
+        rho = spearman(unc, mse)
+        out["H3"][m] = {"spearman_unc_mse": round(rho, 3),
+                        "pixel_corr_mean": round(float(np.nanmean([r["unc_err_corr"] for r in rr])), 3),
+                        "psnr_all": round(p_all, 2), "psnr_keep80": round(p80, 2),
+                        "psnr_keep80_oracle": round(10 * np.log10(1 / oracle.mean()), 2),
+                        "gain_keep80_db": round(p80 - p_all, 2),
+                        "supported": rho >= 0.5 and (p80 - p_all) >= 0.5}
+    # tolerance: conditions where a model is worse than its input on average; cost of 2x noise
+    for m in ms:
+        worse = []
+        by = defaultdict(lambda: defaultdict(list))
+        for r in rows:
+            if r["method"] in (m, "blurred"):
+                by[r["cond_id"]][r["method"]].append(r["psnr"])
+        meta = {r["cond_id"]: (r["group"], r["shape"], r["extent"], r["noise"]) for r in rows}
+        for cid, d in by.items():
+            if m in d and np.mean(d[m]) < np.mean(d["blurred"]):
+                worse.append({"condition": meta[cid], "gain_db": round(float(np.mean(d[m]) - np.mean(d["blurred"])), 2)})
+        cost = []
+        for shape in ["gaussian", "motion"]:
+            for e in [9, 25, 49]:
+                v = {nz: np.mean([r["psnr"] for r in rows if r["method"] == m and r["group"] == "noise"
+                                  and r["shape"] == shape and r["extent"] == e and abs(r["noise"] - nz) < 1e-9] or [np.nan])
+                     for nz in [0.01, 0.02]}
+                cost.append(v[0.01] - v[0.02])
+        out["tolerance"][m] = {"conditions_worse_than_input": worse,
+                               "mean_cost_of_2x_noise_db": round(float(np.nanmean(cost)), 2),
+                               "within_tolerance": not worse and np.nanmean(cost) <= 1.0}
+    (RES / "hypotheses.json").write_text(json.dumps(out, indent=1, default=str))
+    print("saved", RES / "hypotheses.json")
+    return out
+
+
 def main():
     global RES, CK, FIG
     import argparse
@@ -396,6 +486,7 @@ def main():
     fig_examples()
     fig_uncertainty_maps()
     tables(rows, erf)
+    hypotheses(rows, erf)
 
 
 if __name__ == "__main__":
