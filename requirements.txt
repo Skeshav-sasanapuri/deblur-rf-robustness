@@ -1,0 +1,6 @@
+# install PyTorch (with CUDA if you have a GPU) from https://pytorch.org first
+torch>=2.0
+numpy>=1.24
+pillow>=9.0
+matplotlib>=3.7
+pytest>=7.0

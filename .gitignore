@@ -1,0 +1,20 @@
+# data and results (not shared; regenerate with the scripts)
+data/
+outputs/
+checkpoints/
+*.pt
+*.pth
+*.zip
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
