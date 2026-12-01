@@ -13,21 +13,45 @@ the quality drop sharply at that point, does the model start making up detail
 |---|---|
 | Data | DIV2K HR images, grayscale. 750 train / 50 val (from the train split); the 100 official validation images are the test set |
 | Blur | Gaussian and motion PSFs, blur "extent" 1–81 px in training (95%-energy diameter, see `deblur/psf.py`) |
-| Models | 4 small residual CNNs with controlled receptive field (RF): `rf21`, `rf41`, `rf81` (plain 3x3 convs) and `dil65` (dilated, same size as `rf21`) |
+| Models | 4 small residual CNNs with controlled receptive field (RF): `rf21`, `rf41`, `rf81` (standard 3x3 convs in residual blocks) and `dil65` (dilated, same size as `rf21`) |
 | Reference | Wiener deconvolution with the true PSF |
 | Stress tests | blur extent up to 113 px (beyond training), noise up to 5x the training level, disk (defocus) blur never seen in training |
 | Reliability | MC dropout uncertainty vs. error, selective prediction (reject the most uncertain images), error in the frequency band the blur removed |
 
-Models currently (untrained ERF, measured with `scripts/model_summary.py`):
+Each model is: 3x3 conv -> residual blocks (conv, ReLU, Dropout2d, conv, skip,
+scaled by 0.1) -> 3x3 conv, and its output is added to the blurred input.
 
-| model | layers | params | theoretical RF | effective RF (95%) |
-|---|---|---|---|---|
-| rf21  | 10 | 296,641   | 21 | 16.8 |
-| rf41  | 20 | 665,921   | 41 | 25.1 |
-| rf81  | 40 | 1,404,481 | 81 | 35.1 |
-| dil65 | 10 | 296,641   | 65 | 60.7 |
+| model | layers | params | theoretical RF | ERF at init | ERF trained | best val PSNR |
+|---|---|---|---|---|---|---|
+| rf21  | 10 | 296,641   | 21 | 6.2  | 9.2  | 25.06 dB |
+| rf41  | 20 | 665,921   | 41 | 6.6  | 9.3  | 25.16 dB |
+| rf81  | 40 | 1,404,481 | 81 | 6.5  | 9.6  | 25.33 dB |
+| dil65 | 10 | 296,641   | 65 | 25.1 | 33.5 | 25.13 dB |
 
-(The ERF will be measured again after training, since training changes it.)
+(ERF = diameter holding 95% of the input-gradient mass of the center output
+pixel. The blurred validation input scores 24.59 dB.)
+
+**Note on the architecture.** The first version used a plain conv/ReLU stack
+without skip connections. The 20-layer model (rf41) collapsed during training:
+its last hidden layer died and it returned the blurred input unchanged for all
+20k iterations. Adding skip connections around pairs of convs fixed this, and all
+four models were retrained with the same design so they stay comparable.
+
+## Main results
+
+All numbers are in `results/summary_table.csv` and `results/hypotheses.json`;
+figures are in `figures/`.
+
+* Depth hardly changes the trained ERF (9.2 -> 9.6 px for RF 21 -> 81); dilation does (33.5 px).
+* The gain over the blurred input fades gradually with blur size (no sharp drop
+  at the ERF); the knee is at 1.4-5x the ERF. H1 holds in 2 of 6 cases.
+* Dilation keeps 1 dB gain to a larger Gaussian blur (17 vs 9 px) but not motion blur (H2 partly).
+* The CNNs over-smooth rather than hallucinate (they put ~20% of the true energy
+  into the frequencies the blur removed).
+* MC-dropout uncertainty is *lower* for the largest blurs, so it does not flag the
+  failures: Spearman(uncertainty, error) <= 0.36, selective prediction at 80%
+  coverage gains at most 0.14 dB (H3 not supported).
+* At 5x the training noise every CNN is slightly worse than its input.
 
 ### Two design choices worth knowing
 
@@ -103,8 +127,12 @@ python scripts/prepare_data.py
 python scripts/run_all.py          # trains 4 models (20k iterations each), evaluates, makes figures
 ```
 
-On an RTX 3050 Ti laptop GPU (4 GB) training takes about 0.1-0.4 s per
-iteration (batch 16, mixed precision), so roughly 6 hours for all four models.
+On an RTX 3050 Ti laptop GPU (4 GB), training took 40 min (rf21), 40 min
+(dil65), 80 min (rf41) and 145 min (rf81), about 5.1 hours in total (batch 16,
+mixed precision), and the evaluation took about 1.3 hours. If a run is
+interrupted, running `run_all.py` again skips finished models and resumes the
+current one from its last checkpoint (`checkpoints/<model>/resume.pt`, saved every
+1000 iterations).
 
 ## Quick checks
 
@@ -120,7 +148,7 @@ python scripts/model_summary.py
   Real camera blur can vary across the image, and real noise is not Gaussian.
 * The CNNs are blind (they are not given the PSF). Wiener gets the true PSF, so it
   is an upper reference for linear methods, not a fair competitor.
-* Small models only (4 GB GPU). Conclusions are about how performance changes
+* Small models only (4 GB GPU), one seed each, 20k iterations. Conclusions are about how performance changes
   with blur size relative to receptive field, not about beating state-of-the-art models.
 
 ## AI use

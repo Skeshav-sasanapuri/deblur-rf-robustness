@@ -1,14 +1,19 @@
 """Small residual CNNs with a controlled receptive field.
 
-Every model is: conv3x3 -> [conv3x3(dilation d_i) + ReLU (+ dropout)] x L -> conv3x3,
-and it predicts a correction that is added to the blurred input.
+Every model is: conv3x3 -> L/2 residual blocks -> conv3x3, and it predicts a
+correction that is added to the blurred input. A residual block is
+    h + 0.1 * conv(d2)(dropout(relu(conv(d1)(h))))
+i.e. the hidden convs (dilations d_1..d_L) are taken two at a time with a skip
+connection around each pair. The skips are needed for the deeper models: a plain
+20- or 40-layer conv/ReLU stack collapsed to output = input in our first runs
+(last hidden layer dead, zero correction). The 0.1 scaling is from EDSR.
 
 Because all convs are 3x3 with stride 1, the theoretical receptive field is
     RF = 1 + 2 * (sum of all dilations)
 so it can be set exactly by choosing depth and dilations, while keeping the
 width (and so the parameter count per layer) fixed.
 
-Dropout2d after the hidden layers is used for Monte Carlo dropout at test time.
+Dropout2d inside each block (after the ReLU) is used for Monte Carlo dropout at test time.
 """
 import torch
 import torch.nn as nn
@@ -26,6 +31,18 @@ def theoretical_rf(dilations):
     return 1 + 2 * (1 + sum(dilations) + 1)
 
 
+class ResBlock(nn.Module):
+    def __init__(self, width, d1, d2, dropout, scale=0.1):
+        super().__init__()
+        self.conv1 = nn.Conv2d(width, width, 3, padding=d1, dilation=d1)
+        self.conv2 = nn.Conv2d(width, width, 3, padding=d2, dilation=d2)
+        self.drop = nn.Dropout2d(dropout) if dropout > 0 else nn.Identity()
+        self.scale = scale
+
+    def forward(self, h):
+        return h + self.scale * self.conv2(self.drop(torch.relu(self.conv1(h))))
+
+
 class DeblurCNN(nn.Module):
     residual = True  # output = input + learned correction
 
@@ -33,12 +50,9 @@ class DeblurCNN(nn.Module):
         super().__init__()
         self.dilations = list(dilations)
         self.head = nn.Conv2d(in_ch, width, 3, padding=1)
-        layers = []
-        for d in self.dilations:
-            layers += [nn.Conv2d(width, width, 3, padding=d, dilation=d), nn.ReLU(inplace=True)]
-            if dropout > 0:
-                layers.append(nn.Dropout2d(dropout))
-        self.body = nn.Sequential(*layers)
+        assert len(self.dilations) % 2 == 0, "hidden convs are used in pairs"
+        self.body = nn.Sequential(*[ResBlock(width, d1, d2, dropout)
+                                    for d1, d2 in zip(self.dilations[::2], self.dilations[1::2])])
         self.tail = nn.Conv2d(width, in_ch, 3, padding=1)
 
     @property
@@ -46,7 +60,7 @@ class DeblurCNN(nn.Module):
         return theoretical_rf(self.dilations)
 
     def forward(self, x):
-        h = torch.relu(self.head(x))
+        h = self.head(x)
         return x + self.tail(self.body(h))
 
 

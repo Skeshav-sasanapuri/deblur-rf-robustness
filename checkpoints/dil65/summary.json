@@ -1,0 +1,15 @@
+{
+  "model": "dil65",
+  "params": 296641,
+  "rf": 65,
+  "erf95_trained": 33.51750540800553,
+  "best_val_psnr": 25.133289337158203,
+  "best_iter": 20000,
+  "iters": 20000,
+  "batch": 16,
+  "lr": 0.0002,
+  "dropout": 0.1,
+  "train_minutes": 40.0,
+  "gpu": "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+  "seed": 0
+}

@@ -10,7 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-MODELS = ["dil65", "rf21", "rf41", "rf81"]
+# rf41 first: it is the quickest check that a deep model trains (the plain version did not)
+MODELS = ["rf41", "rf21", "dil65", "rf81"]
 
 
 def run(cmd):

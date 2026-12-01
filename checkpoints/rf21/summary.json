@@ -1,0 +1,15 @@
+{
+  "model": "rf21",
+  "params": 296641,
+  "rf": 21,
+  "erf95_trained": 9.213590127701764,
+  "best_val_psnr": 25.058997472127277,
+  "best_iter": 20000,
+  "iters": 20000,
+  "batch": 16,
+  "lr": 0.0002,
+  "dropout": 0.1,
+  "train_minutes": 39.7,
+  "gpu": "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+  "seed": 0
+}

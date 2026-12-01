@@ -19,3 +19,6 @@ venv/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# first (failed) training runs, kept locally for the report
+old_runs/

@@ -14,6 +14,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import matplotlib
+import matplotlib.ticker
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
@@ -56,12 +57,20 @@ def save(fig, name):
     print("saved", FIG / f"{name}.png")
 
 
+PSNR_CAP = 60.0
+
+
 def load_rows():
     rows = list(csv.DictReader(open(RES / "per_image.csv")))
     for r in rows:
         for k in ["extent", "measured_extent", "noise", "psnr", "ssim", "band_rel_error",
                   "band_energy_ratio", "band_frac", "mc_psnr", "unc_mean", "unc_err_corr"]:
             r[k] = float(r[k]) if r.get(k, "") not in ("", "nan") else np.nan
+        # one test crop (0839) is saturated white; with zero noise a model can match it
+        # exactly (PSNR = inf), so PSNR is capped at 60 dB (MSE floor 1e-6)
+        for k in ["psnr", "mc_psnr"]:
+            if not np.isnan(r[k]):
+                r[k] = min(r[k], PSNR_CAP)
     return rows
 
 
@@ -80,6 +89,22 @@ def agg(rows, method, group, shape, key="psnr", x="extent", noise=None):
         if r["method"] == method and r["group"] == group and r["shape"] == shape and \
                 (noise is None or abs(r["noise"] - noise) < 1e-9):
             d[r[x]].append(r[key])
+    xs = sorted(d)
+    mean = np.array([np.nanmean(d[v]) for v in xs])
+    se = np.array([np.nanstd(d[v]) / np.sqrt(max(1, np.sum(~np.isnan(d[v])))) for v in xs])
+    return np.array(xs), mean, se
+
+
+def agg_gain(rows, method, group, shape, x="extent", noise=None):
+    """Mean PSNR gain over the blurred input and its standard error, paired per image
+    (the gain is a per-image difference, so its spread is much smaller than the PSNR's)."""
+    ref = {(r[x], r["image"]): r["psnr"] for r in rows if r["method"] == "blurred" and r["group"] == group
+           and r["shape"] == shape and (noise is None or abs(r["noise"] - noise) < 1e-9)}
+    d = defaultdict(list)
+    for r in rows:
+        if r["method"] == method and r["group"] == group and r["shape"] == shape and \
+                (noise is None or abs(r["noise"] - noise) < 1e-9):
+            d[r[x]].append(r["psnr"] - ref[(r[x], r["image"])])
     xs = sorted(d)
     mean = np.array([np.nanmean(d[v]) for v in xs])
     se = np.array([np.nanstd(d[v]) / np.sqrt(max(1, np.sum(~np.isnan(d[v])))) for v in xs])
@@ -177,10 +202,9 @@ def fig_gain_vs_ratio(rows, erf):
         return
     fig, axes = plt.subplots(2, 1, figsize=(COL, 4.1), sharex=True)
     for ax, shape, tag in zip(axes, ["gaussian", "motion"], ["(a)", "(b)"]):
-        xs, yb, _ = agg(rows, "blurred", "sweep", shape)
         for m in ms:
-            _, ym, se = agg(rows, m, "sweep", shape)
-            plot_line(ax, xs / erf[m], ym - yb, m, se)
+            xs, g, se = agg_gain(rows, m, "sweep", shape)
+            plot_line(ax, xs / erf[m], g, m, se)
         ax.axvline(1.0, color=INK, lw=0.7, ls="--")
         ax.axhline(0.0, color=MUTED, lw=0.6)
         ax.set_xscale("log")
@@ -229,6 +253,7 @@ def fig_uncertainty(rows, erf):
     ratio = np.array([r["measured_extent"] / erf.get(m0, 1) for r in rr])
     sc = axes[0].scatter(unc, mse, c=np.log2(ratio), cmap="RdBu_r", vmin=-3, vmax=3, s=3, lw=0)
     axes[0].set_xscale("log"); axes[0].set_yscale("log")
+    axes[0].xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())  # avoid overlapping labels
     axes[0].set_xlabel("mean MC-dropout std (per image)")
     axes[0].set_ylabel("MSE")
     axes[0].set_title(f"(a) {STYLE[m0]['label']}, blur sweep: Spearman $\\rho$ = {spearman(unc, mse):.2f}")
@@ -244,6 +269,12 @@ def fig_uncertainty(rows, erf):
         plot_line(axes[1], cov, 10 * np.log10(1 / risk), m, markevery=max(1, len(cov) // 8))
         best = np.cumsum(np.sort(mse)) / np.arange(1, len(mse) + 1)
         axes[1].plot(cov, 10 * np.log10(1 / best), color=STYLE[m]["color"], lw=0.7, ls=":")
+    # below ~10% coverage the kept set is a handful of near-perfect images (PSNR > 60 dB),
+    # which squashes the useful part of the plot, so show 10-100% coverage
+    axes[1].set_xlim(0.1, 1.0)
+    lo = min(l.get_ydata()[-1] for l in axes[1].get_lines())
+    hi = max(np.interp(0.1, l.get_xdata(), l.get_ydata()) for l in axes[1].get_lines())
+    axes[1].set_ylim(lo - 0.5, hi + 1)
     axes[1].set_xlabel("fraction of images kept (most certain first)")
     axes[1].set_ylabel("PSNR of kept set (dB)")
     axes[1].set_title("(b) Selective prediction (dotted: oracle by true error)")
@@ -273,10 +304,9 @@ def fig_noise_shape(rows):
     axes[0].set_ylabel("PSNR (dB)")
     axes[0].set_title("(a) Noise shift, blur extent 25 px")
     for m in ["wiener"] + ms:
-        xs, yd, se = agg(rows, m, "shape", "disk")
-        _, yb, _ = agg(rows, "blurred", "shape", "disk")
+        xs, g, se = agg_gain(rows, m, "shape", "disk")
         if len(xs):
-            plot_line(axes[1], xs, yd - yb, m, se)
+            plot_line(axes[1], xs, g, m, se)
     axes[1].axhline(0, color=MUTED, lw=0.6)
     axes[1].set_xlabel("disk (defocus) blur extent (px)")
     axes[1].set_ylabel("gain over input (dB)")
