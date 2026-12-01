@@ -28,7 +28,8 @@ def main():
         if (Path("checkpoints") / m / "summary.json").exists():
             print(f"skip {m} (already trained)")
             continue
-        run([py, "scripts/train.py", "--model", m, "--iters", str(args.iters)])
+        # --resume: if a previous run was interrupted, continue from its last checkpoint
+        run([py, "scripts/train.py", "--model", m, "--iters", str(args.iters), "--resume"])
     run([py, "scripts/evaluate.py", "--mc", str(args.mc)])
     run([py, "scripts/make_figures.py"])
 

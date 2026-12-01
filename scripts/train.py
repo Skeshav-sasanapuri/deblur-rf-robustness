@@ -12,6 +12,7 @@ import argparse
 import csv
 import json
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -19,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from deblur import config  # noqa: E402
@@ -87,6 +88,7 @@ def main():
     ap.add_argument("--out", default="checkpoints")
     ap.add_argument("--no-amp", action="store_true")
     ap.add_argument("--extent-max", type=float, default=config.TRAIN_EXTENT[1])
+    ap.add_argument("--resume", action="store_true", help="continue from checkpoints/<model>/resume.pt if it exists")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -101,9 +103,6 @@ def main():
     print(f"{args.model}: {count_params(model):,} params, RF {model.rf}, device {device}, "
           f"{len(train_files)} train / {len(val_files)} val images")
 
-    ds = RandomCrops(train_files, n_per_epoch=args.iters * args.batch, seed=args.seed)
-    dl = DataLoader(ds, batch_size=args.batch, shuffle=False, num_workers=args.workers,
-                    pin_memory=device == "cuda", persistent_workers=args.workers > 0, drop_last=True)
     sampler = KernelSampler(extent_range=(config.TRAIN_EXTENT[0], args.extent_max), seed=args.seed)
     noise_rng = np.random.default_rng(args.seed + 1)
     val_sets = build_val_set(val_files, model.rf, device)
@@ -113,12 +112,37 @@ def main():
                                               0.5 * (1 + math.cos(math.pi * min(it, args.iters) / args.iters)))
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
+    # ---- resume after an interruption (power loss etc.): resume.pt is written at every validation
+    resume_path = out_dir / "resume.pt"
+    start, best, prev_min = 0, -1.0, 0.0
+    if args.resume and resume_path.exists():
+        rs = torch.load(resume_path, map_location="cpu", weights_only=False)  # RNG states must stay on CPU
+        model.load_state_dict(rs["state_dict"])
+        opt.load_state_dict(rs["opt"])
+        sched.load_state_dict(rs["sched"])
+        scaler.load_state_dict(rs["scaler"])
+        sampler.rng.bit_generator.state = rs["kernel_rng"]
+        noise_rng.bit_generator.state = rs["noise_rng"]
+        torch.set_rng_state(rs["torch_rng"])
+        if device == "cuda" and rs.get("cuda_rng") is not None:
+            torch.cuda.set_rng_state(rs["cuda_rng"])
+        start, best, prev_min = rs["iter"], rs["best"], rs["time_min"]
+        print(f"resuming from iteration {start} (best val {best:.2f})", flush=True)
+
+    # crops are seeded per sample index, so skipping the first start*batch indices
+    # gives exactly the same remaining data stream as an uninterrupted run
+    ds = RandomCrops(train_files, n_per_epoch=args.iters * args.batch, seed=args.seed)
+    ds_rest = Subset(ds, range(start * args.batch, args.iters * args.batch))
+    dl = DataLoader(ds_rest, batch_size=args.batch, shuffle=False, num_workers=args.workers,
+                    pin_memory=device == "cuda", persistent_workers=args.workers > 0, drop_last=True)
+
     hist_path = out_dir / "history.csv"
-    hist = open(hist_path, "w", newline="")
+    resumed = start > 0 and hist_path.exists()
+    hist = open(hist_path, "a" if resumed else "w", newline="")
     writer = None
-    best, t0, run_loss = -1.0, time.time(), 0.0
+    t0, run_loss = time.time() - prev_min * 60, 0.0
     model.train()
-    for it, big in enumerate(dl):
+    for it, big in enumerate(dl, start=start):
         big = big.to(device, non_blocking=True)
         kernels = [sampler.sample()[0] for _ in range(big.shape[0])]
         sig = torch.from_numpy(noise_rng.uniform(*config.TRAIN_NOISE, size=big.shape[0]).astype(np.float32)).to(device)
@@ -148,7 +172,8 @@ def main():
                    **{k: round(v, 3) for k, v in res.items()}}
             if writer is None:
                 writer = csv.DictWriter(hist, fieldnames=list(row))
-                writer.writeheader()
+                if not resumed:
+                    writer.writeheader()
             writer.writerow(row)
             hist.flush()
             print("  val " + "  ".join(f"{k} {v:.2f}" for k, v in res.items()) + f"  | mean {mean:.2f}", flush=True)
@@ -156,6 +181,15 @@ def main():
                 best = mean
                 torch.save({"model": args.model, "state_dict": model.state_dict(), "iter": step,
                             "dropout": args.dropout, "val_psnr": mean}, out_dir / "best.pt")
+            # full training state for --resume (written to a temp file first, so a
+            # power cut during saving cannot corrupt the previous one)
+            tmp = out_dir / "resume.pt.tmp"
+            torch.save({"state_dict": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
+                        "scaler": scaler.state_dict(), "kernel_rng": sampler.rng.bit_generator.state,
+                        "noise_rng": noise_rng.bit_generator.state, "torch_rng": torch.get_rng_state(),
+                        "cuda_rng": torch.cuda.get_rng_state() if device == "cuda" else None,
+                        "iter": step, "best": best, "time_min": (time.time() - t0) / 60}, tmp)
+            os.replace(tmp, resume_path)
         if step >= args.iters:
             break
     hist.close()
