@@ -101,6 +101,20 @@ def shade_beyond_training(ax):
     ax.text(83, ax.get_ylim()[1], "beyond\ntraining", va="top", ha="left", fontsize=6.5, color=MUTED)
 
 
+def bottom_legend(fig, ax, ncol=6):
+    """One shared legend under the panels (keeps plot areas clear)."""
+    h, l = ax.get_legend_handles_labels()
+    fig.legend(h, l, loc="lower center", ncol=min(ncol, len(l)), frameon=False,
+               bbox_to_anchor=(0.5, -0.02))
+    fig.subplots_adjust(bottom=0.27)
+
+
+def clean_image_axes(ax):
+    ax.set_xticks([]); ax.set_yticks([]); ax.grid(False)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+
+
 # ------------------------------------------------------------------ figures
 
 def fig_erf():
@@ -120,7 +134,7 @@ def fig_erf():
         for diam, ls, lab in [(s["rf"], "--", "theoretical RF"), (s["erf95_trained"], "-", "effective RF (95%)")]:
             ax.add_patch(plt.Circle((c, c), diam / 2, fill=False, ls=ls, lw=0.9, color=INK, label=lab))
         ax.set_title(f"{STYLE[m]['label']}\nRF {s['rf']} px, ERF {s['erf95_trained']:.0f} px")
-        ax.set_xticks([]); ax.set_yticks([]); ax.grid(False)
+        clean_image_axes(ax)
     np.atleast_1d(axes)[0].legend(loc="lower left", bbox_to_anchor=(0, -0.32), ncol=2, frameon=False)
     save(fig, "fig_erf")
 
@@ -138,7 +152,7 @@ def fig_severity(rows, erf):
         ax.set_xlim(0, 116)
         shade_beyond_training(ax)
     axes[0].set_ylabel("PSNR on image center (dB)")
-    axes[1].legend(loc="upper right", frameon=False, ncol=1)
+    bottom_legend(fig, axes[1])
     save(fig, "fig_severity")
 
 
@@ -159,7 +173,7 @@ def fig_gain_vs_ratio(rows, erf):
         ax.set_xlabel("blur extent / effective receptive field")
         ax.set_title(f"{shape.capitalize()} blur")
     axes[0].set_ylabel("PSNR gain over blurred input (dB)")
-    axes[1].legend(loc="upper right", frameon=False)
+    bottom_legend(fig, axes[1])
     save(fig, "fig_gain_vs_ratio")
 
 
@@ -181,7 +195,7 @@ def fig_band(rows):
     axes[0].set_ylabel("error / true energy")
     axes[1].axhline(1.0, color=MUTED, lw=0.6)
     axes[1].set_ylabel("predicted / true energy")
-    axes[1].legend(loc="upper right", frameon=False)
+    bottom_legend(fig, axes[1])
     save(fig, "fig_band")
 
 
@@ -252,7 +266,7 @@ def fig_noise_shape(rows):
     axes[1].set_xlabel("disk blur extent (px), never seen in training")
     axes[1].set_ylabel("PSNR gain over input (dB)")
     axes[1].set_title("Blur-shape shift (defocus disk)")
-    axes[1].legend(loc="upper right", frameon=False)
+    bottom_legend(fig, axes[0])
     save(fig, "fig_noise_shape")
 
 
@@ -307,7 +321,7 @@ def fig_uncertainty_maps():
         b = axes[1, j].imshow(z[f"{m}_unc_0"], cmap="magma", vmin=0, vmax=vmax_u)
         axes[0, j].set_title(STYLE[m]["label"])
         for ax in axes[:, j]:
-            ax.set_xticks([]); ax.set_yticks([]); ax.grid(False)
+            clean_image_axes(ax)
     axes[0, 0].set_ylabel("|error|")
     axes[1, 0].set_ylabel("MC-dropout std")
     fig.colorbar(a, ax=axes[0, :].tolist(), shrink=0.8, pad=0.01).outline.set_visible(False)

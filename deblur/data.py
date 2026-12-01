@@ -77,7 +77,7 @@ def param_for_extent(shape, extent, angle_deg=0.0, tol=0.05):
 
 
 class KernelSampler:
-    """Random training kernels: shape from `shapes`, extent uniform in `extent_range`."""
+    """Random training kernels: shape from `shapes`, extent log-uniform in `extent_range`."""
 
     def __init__(self, shapes=config.TRAIN_SHAPES, extent_range=config.TRAIN_EXTENT, seed=0):
         self.shapes = list(shapes)
@@ -95,7 +95,9 @@ class KernelSampler:
 
     def sample(self):
         shape = self.shapes[self.rng.integers(len(self.shapes))]
-        extent = float(self.rng.uniform(self.lo, self.hi))
+        # log-uniform: every scale (1-3 px, 3-9 px, 9-27 px, ...) is drawn equally often,
+        # so the many hopeless huge blurs do not swamp the gradient of the small ones
+        extent = float(np.exp(self.rng.uniform(np.log(self.lo), np.log(self.hi))))
         angle = float(self.rng.uniform(0, 180))
         k = make_psf(shape, self._param(shape, extent), angle)
         return k, {"shape": shape, "extent": psf_extent(k), "angle": angle}

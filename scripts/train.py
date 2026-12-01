@@ -86,6 +86,7 @@ def main():
     ap.add_argument("--seed", type=int, default=config.SEED)
     ap.add_argument("--out", default="checkpoints")
     ap.add_argument("--no-amp", action="store_true")
+    ap.add_argument("--extent-max", type=float, default=config.TRAIN_EXTENT[1])
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -103,7 +104,7 @@ def main():
     ds = RandomCrops(train_files, n_per_epoch=args.iters * args.batch, seed=args.seed)
     dl = DataLoader(ds, batch_size=args.batch, shuffle=False, num_workers=args.workers,
                     pin_memory=device == "cuda", persistent_workers=args.workers > 0, drop_last=True)
-    sampler = KernelSampler(seed=args.seed)
+    sampler = KernelSampler(extent_range=(config.TRAIN_EXTENT[0], args.extent_max), seed=args.seed)
     noise_rng = np.random.default_rng(args.seed + 1)
     val_sets = build_val_set(val_files, model.rf, device)
 
